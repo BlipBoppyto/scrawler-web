@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Transform } from "node:stream";
-import type { AssetCategory } from "@extractor/shared";
+import type { AssetCategory, CrawlAsset } from "@extractor/shared";
 
 interface AssetFormat {
   category: AssetCategory;
@@ -32,6 +32,45 @@ export function normalizeAssetUrl(input: string, baseUrl?: string): string | nul
   } catch {
     return null;
   }
+}
+
+function assetFallbackIdentity(asset: CrawlAsset): string | null {
+  const normalized = normalizeAssetUrl(asset.canonicalUrl || asset.url);
+  if (!normalized || asset.category === "unknown") return null;
+  const url = new URL(normalized);
+  const basename = path.posix.basename(url.pathname);
+  if (!basename) return null;
+  let filename = basename;
+  try {
+    filename = decodeURIComponent(basename);
+  } catch {
+    // Keep the encoded path segment when it is malformed.
+  }
+  return JSON.stringify([url.origin, asset.category, filename]);
+}
+
+export function findUniqueAssetFallbacks(assets: CrawlAsset[]): Map<string, CrawlAsset> {
+  const downloadedByIdentity = new Map<string, CrawlAsset[]>();
+  for (const asset of assets) {
+    if (asset.downloadStatus !== "downloaded" || !asset.storagePath) continue;
+    const identity = assetFallbackIdentity(asset);
+    if (!identity) continue;
+    const candidates = downloadedByIdentity.get(identity) ?? [];
+    candidates.push(asset);
+    downloadedByIdentity.set(identity, candidates);
+  }
+
+  const fallbacks = new Map<string, CrawlAsset>();
+  for (const asset of assets) {
+    if (asset.downloadStatus !== "failed" || (asset.httpStatus !== 404 && asset.errorMessage !== "HTTP_404")) continue;
+    const identity = assetFallbackIdentity(asset);
+    if (!identity) continue;
+    const candidates = downloadedByIdentity.get(identity) ?? [];
+    if (candidates.length === 1 && candidates[0]?.id !== asset.id) {
+      fallbacks.set(asset.id, candidates[0]!);
+    }
+  }
+  return fallbacks;
 }
 
 export function identifyAsset(url: string, contentType = ""): {

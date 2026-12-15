@@ -7,6 +7,7 @@ import { strToU8, Zip, ZipPassThrough } from "fflate";
 import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import type { CrawlAsset, CrawlAssetReport, CrawledPage, CrawlRun } from "@extractor/shared";
+import { findUniqueAssetFallbacks } from "./asset-intelligence.js";
 
 const MAX_TEXT_REWRITE_BYTES = 50 * 1024 * 1024;
 
@@ -109,7 +110,11 @@ type ArchivedAsset = Pick<CrawlAsset,
   "browserStatus" | "browserMimeType" | "browserContentLength" | "sizeBytes" | "width" | "height" |
   "sourcePages" | "sourceStylesheets" | "originalReferences" | "discoveryMethods" | "referenceCount" | "discoveredAt" | "lastAttemptedAt" |
   "retryCount" | "downloadStatus" | "sha256" | "duplicateOfId" | "errorMessage"
-> & { path: string | null; available: boolean };
+> & {
+  path: string | null;
+  available: boolean;
+  fallback: { assetId: string; url: string; path: string } | null;
+};
 
 function addFile(files: Map<string, ArchiveEntry>, archivePath: string, filePath: string | null): boolean {
   if (!filePath || !fs.existsSync(filePath) || !fs.lstatSync(filePath).isFile()) return false;
@@ -428,6 +433,7 @@ export async function createCrawlArchive(
   const assetPaths = new Map<string, string>();
   const inventoryByUrl = new Map<string, CrawlAsset>();
   const archivedAssets: ArchivedAsset[] = [];
+  const fallbackMetadataByAssetId = new Map<string, NonNullable<ArchivedAsset["fallback"]>>();
   const pageKeys = pages.map((page) => crawlPageKey(page.url));
 
   for (const asset of assets) {
@@ -464,6 +470,7 @@ export async function createCrawlArchive(
       extension: asset.extension,
       path: archivePath,
       available: archivePath !== null,
+      fallback: null,
       category: asset.category,
       mimeType: asset.mimeType,
       httpStatus: asset.httpStatus,
@@ -490,6 +497,23 @@ export async function createCrawlArchive(
       duplicateOfId: asset.duplicateOfId,
       errorMessage: asset.errorMessage
     });
+  }
+
+  for (const [failedAssetId, candidate] of findUniqueAssetFallbacks(assets)) {
+    const failedAsset = assets.find((asset) => asset.id === failedAssetId);
+    const candidateUrl = normalizedUrl(candidate.canonicalUrl || candidate.url, candidate.url);
+    const fallbackPath = candidateUrl ? assetPaths.get(candidateUrl) : undefined;
+    if (!failedAsset || !fallbackPath) continue;
+    const fallback = { assetId: candidate.id, url: candidate.url, path: fallbackPath };
+    const archivedAsset = archivedAssets.find((asset) => asset.id === failedAssetId);
+    if (!archivedAsset) continue;
+    archivedAsset.fallback = fallback;
+    fallbackMetadataByAssetId.set(failedAssetId, fallback);
+    for (const alias of [failedAsset.url, failedAsset.canonicalUrl, failedAsset.finalUrl]) {
+      if (!alias) continue;
+      const normalized = normalizedUrl(alias, failedAsset.url);
+      if (normalized && !assetPaths.has(normalized)) assetPaths.set(normalized, fallbackPath);
+    }
   }
 
   for (const page of pages) {
@@ -571,7 +595,8 @@ export async function createCrawlArchive(
           category: asset?.category ?? null,
           downloadStatus: asset?.downloadStatus ?? (archivedPath ? "downloaded" : null),
           sha256: asset?.sha256 ?? null,
-          errorMessage: asset?.errorMessage ?? null
+          errorMessage: asset?.errorMessage ?? null,
+          fallback: asset ? fallbackMetadataByAssetId.get(asset.id) ?? null : null
         };
       })
     };

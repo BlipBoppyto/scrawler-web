@@ -26,6 +26,7 @@ import {
 import {
   createAssetByteLimitTransform,
   extractImageDimensions,
+  findUniqueAssetFallbacks,
   identifyAsset,
   normalizeAssetUrl,
   sha256File,
@@ -349,6 +350,43 @@ test("asset normalization, type recognition, image metadata, and file hashing ar
   const file = path.join(directory, "asset.bin");
   fs.writeFileSync(file, "asset bytes");
   assert.equal(await sha256File(file), createHash("sha256").update("asset bytes").digest("hex"));
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("asset fallback requires one same-origin candidate with matching category and filename", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-asset-fallback-"));
+  const database = new Database(path.join(directory, "test.db"));
+  const project = database.createProject({ name: "Asset fallback", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const createAsset = (url: string, category: "image" | "other", status: "failed" | "downloaded") => {
+    const asset = database.registerCrawlAsset({
+      projectId: project.id,
+      runId: run.id,
+      url,
+      canonicalUrl: url,
+      category,
+      filename: "background.png",
+      extension: "png",
+      sourcePage: "https://example.com/",
+      discoveryMethod: "css-reference"
+    });
+    return database.updateCrawlAsset(asset.id, {
+      downloadStatus: status,
+      httpStatus: status === "failed" ? 404 : 200,
+      errorMessage: status === "failed" ? "HTTP_404" : null,
+      storagePath: status === "downloaded" ? `${asset.id}.png` : null
+    })!;
+  };
+  const failed = createAsset("https://example.com/assets/background.png", "image", "failed");
+  const fallback = createAsset("https://example.com/background.png", "image", "downloaded");
+  const otherOrigin = createAsset("https://cdn.example.net/background.png", "image", "downloaded");
+  const otherCategory = createAsset("https://example.com/background.png?variant=other", "other", "downloaded");
+
+  assert.equal(findUniqueAssetFallbacks([failed, fallback, otherOrigin, otherCategory]).get(failed.id)?.id, fallback.id);
+  const ambiguous = createAsset("https://example.com/archive/background.png", "image", "downloaded");
+  assert.equal(findUniqueAssetFallbacks([failed, fallback, ambiguous]).has(failed.id), false);
+
+  database.close();
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
@@ -886,9 +924,21 @@ test("crawl structure and isolated preview expose only captured files with rewri
     });
     return asset;
   };
-  const css = createStoredAsset("https://example.com/css/site.css", "stylesheet", "text/css", "body { background-image: url('/images/hero.png'); }");
+  const css = createStoredAsset("https://example.com/css/site.css", "stylesheet", "text/css", "body { background-image: url('/images/hero.png'); mask-image: url('/assets/hero.png'); }");
   const script = createStoredAsset("https://example.com/js/app.js", "script", "text/javascript", "document.body.dataset.loaded = 'true';");
   const image = createStoredAsset("https://example.com/images/hero.png", "image", "image/png", "png-fixture");
+  const failedImage = database.registerCrawlAsset({
+    projectId: project.id,
+    runId: run.id,
+    url: "https://example.com/assets/hero.png",
+    canonicalUrl: "https://example.com/assets/hero.png",
+    category: "image",
+    filename: "hero.png",
+    extension: "png",
+    sourcePage: pageUrl,
+    discoveryMethod: "css-reference"
+  });
+  database.updateCrawlAsset(failedImage.id, { httpStatus: 404, downloadStatus: "failed", errorMessage: "HTTP_404" });
 
   const structure = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/structure?limit=1` });
   assert.equal(structure.statusCode, 200);
@@ -914,6 +964,7 @@ test("crawl structure and isolated preview expose only captured files with rewri
   const cssResponse = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/preview-assets/${css.id}` });
   assert.equal(cssResponse.statusCode, 200);
   assert.match(cssResponse.body, new RegExp(`/preview-assets/${image.id}`));
+  assert.doesNotMatch(cssResponse.body, /\/assets\/hero\.png/);
   const imageResponse = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/preview-assets/${image.id}` });
   assert.equal(imageResponse.statusCode, 200);
   assert.equal(imageResponse.body, "png-fixture");
@@ -1081,7 +1132,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   const scriptUrl = "https://example.com/scripts/intro.js";
   const moduleUrl = "https://example.com/scripts/chunks/loader.js";
   const imageUrl = "https://example.com/images/hero.png";
-  const missingImageUrl = "https://example.com/images/missing.png";
+  const missingImageUrl = "https://example.com/assets/hero.png";
   const mediaUrl = "https://media.example.net/audio/theme.mp3";
   const playlistUrl = "https://media.example.net/video/master.m3u8";
   const segmentUrl = "https://media.example.net/video/segment-001.ts";
@@ -1099,7 +1150,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   fs.writeFileSync(htmlPath, settledHtml);
   fs.writeFileSync(crawlSourcePath(artifactsPath, run.id, pageKey), settledHtml.replace("Settled DOM", "Original HTML source"));
   fs.writeFileSync(screenshotPath, Buffer.from([1, 2, 3]));
-  fs.writeFileSync(assetPath, 'body { background-image: url(../images/hero.png); image-set: image-set("/images/hero.png" 1x); color: red }');
+  fs.writeFileSync(assetPath, 'body { background-image: url(../images/hero.png); image-set: image-set("/images/hero.png" 1x); mask-image: url("/assets/hero.png"); color: red }');
   fs.writeFileSync(scriptPath, 'import "/scripts/chunks/loader.js"; const textureUrl = "/images/hero.png"; window.introAnimationStarted = true;');
   fs.writeFileSync(modulePath, "window.loaderModuleLoaded = true;");
   fs.writeFileSync(inventoryAssetPath, "asset inventory bytes");
@@ -1176,12 +1227,13 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
     url: missingImageUrl,
     canonicalUrl: missingImageUrl,
     category: "image",
-    filename: "missing.png",
+    filename: "hero.png",
     extension: "png",
     sourcePage: "https://example.com/",
     discoveryMethod: "rendered-dom"
   });
   database.updateCrawlAsset(missingAsset.id, {
+    httpStatus: 404,
     downloadStatus: "failed",
     errorMessage: "HTTP_404"
   });
@@ -1207,7 +1259,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   assert.match(rootPage, /src="\.\/assets\/media\.example\.net\/audio\/theme\.mp3"/);
   assert.match(strFromU8(contents["about/index.html"]!), /<title>About<\/title>/);
   assert.doesNotMatch(rootPage, /Scrawler website archive/);
-  assert.equal(strFromU8(contents["assets/example.com/styles/site.css"]!), 'body { background-image: url("../images/hero.png"); image-set: image-set("/assets/example.com/images/hero.png" 1x); color: red }');
+  assert.equal(strFromU8(contents["assets/example.com/styles/site.css"]!), 'body { background-image: url("../images/hero.png"); image-set: image-set("/assets/example.com/images/hero.png" 1x); mask-image: url("../images/hero.png"); color: red }');
   assert.equal(strFromU8(contents["assets/example.com/scripts/intro.js"]!), 'import "./chunks/loader.js"; const textureUrl = "/assets/example.com/images/hero.png"; window.introAnimationStarted = true;');
   assert.equal(strFromU8(contents["assets/example.com/scripts/chunks/loader.js"]!), "window.loaderModuleLoaded = true;");
   assert.deepEqual(Array.from(contents["screenshots/page-001.png"]!), [1, 2, 3]);
@@ -1219,6 +1271,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
       url: string;
       path: string | null;
       available: boolean;
+      fallback: { assetId: string; url: string; path: string } | null;
       downloadStatus: string;
       sha256: string | null;
       errorMessage: string | null;
@@ -1239,9 +1292,15 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   assert.equal(strFromU8(contents[inventoryImage!.path!]!), "asset inventory bytes");
   const missingImage = manifest.assets.find((asset) => asset.url === missingImageUrl);
   assert.equal(missingImage?.path, null);
+  assert.equal(missingImage?.available, false);
+  assert.deepEqual(missingImage?.fallback, {
+    assetId: inventoryImage!.id,
+    url: imageUrl,
+    path: "assets/example.com/images/hero.png"
+  });
   assert.equal(missingImage?.errorMessage, "HTTP_404");
   const missingResource = manifest.pages[0]?.resources.find((resource) => resource.url === missingImageUrl);
-  assert.equal(missingResource?.path, null);
+  assert.equal(missingResource?.path, "assets/example.com/images/hero.png");
   assert.equal(missingResource?.downloadStatus, "failed");
   const archivedImage = manifest.pages[0]?.resources.find((resource) => resource.path?.endsWith("hero.png"))?.path;
   assert.equal(archivedImage, "assets/example.com/images/hero.png");

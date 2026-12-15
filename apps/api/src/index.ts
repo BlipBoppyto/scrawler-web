@@ -13,6 +13,7 @@ import type {
   SortDirection
 } from "@extractor/shared";
 import { Crawler } from "./crawler.js";
+import { findUniqueAssetFallbacks } from "./asset-intelligence.js";
 import { assertPublicHttpUrl } from "./url-safety.js";
 import { analyzeCrawl } from "./intelligence.js";
 import { createReconstructionRun, reconstructProject } from "./reconstruction.js";
@@ -163,6 +164,31 @@ function addPreviewAliases(targets: Map<string, string>, input: string, mappedPa
   if (url.pathname !== "/") {
     url.pathname = url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : `${url.pathname}/`;
     targets.set(url.toString(), mappedPath);
+  }
+}
+
+function addPreviewFallbackMappings(
+  targets: Map<string, string>,
+  runId: string,
+  assets: CrawlAsset[],
+  artifactsPath: string
+): void {
+  const assetsById = new Map(assets.map((asset) => [asset.id, asset]));
+  for (const [failedAssetId, candidate] of findUniqueAssetFallbacks(assets)) {
+    if (!safeArtifactFile(artifactsPath, candidate.storagePath)) continue;
+    const failedAsset = assetsById.get(failedAssetId);
+    if (!failedAsset) continue;
+    const endpoint = `/api/crawl-runs/${encodeURIComponent(runId)}/preview-assets/${encodeURIComponent(candidate.id)}`;
+    for (const alias of [failedAsset.url, failedAsset.canonicalUrl, failedAsset.finalUrl]) {
+      if (!alias) continue;
+      try {
+        const normalized = new URL(alias);
+        normalized.hash = "";
+        if (!targets.has(normalized.toString())) targets.set(normalized.toString(), endpoint);
+      } catch {
+        continue;
+      }
+    }
   }
 }
 
@@ -696,6 +722,7 @@ export function buildServer(database = new Database(config.databasePath), artifa
             addPreviewAliases(assetPaths, alias, endpoint);
           }
         }
+        addPreviewFallbackMappings(assetPaths, run.id, assets, artifactsPath);
         const pageArchivePath = page.depth === 0 ? "index.html" : crawlPageArchivePath(page.url);
         html = rewriteCrawlPreviewHtml(fs.readFileSync(htmlPath, "utf8"), page.url, pageArchivePath, pagePaths, assetPaths);
         etag = `"${createHash("sha256").update(html).digest("base64url")}"`;
@@ -754,6 +781,7 @@ export function buildServer(database = new Database(config.databasePath), artifa
             addPreviewAliases(mappings, alias, endpoint);
           }
         }
+        addPreviewFallbackMappings(mappings, asset.runId, database.listCrawlAssets(asset.runId), artifactsPath);
         const stylesheetUrl = asset.finalUrl ?? asset.canonicalUrl ?? asset.url;
         reply
           .header("Content-Type", "text/css; charset=utf-8")
