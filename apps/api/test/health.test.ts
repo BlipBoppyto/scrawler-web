@@ -15,6 +15,8 @@ import {
   extractCssomResourceReferences,
   extractHtmlResourceReferences,
   extractResourceReferences,
+  createAssetRequestHeaders,
+  identifyAssetResponse,
   isCloudflareRumTelemetryUrl,
   isFrameworkTransportResource,
   isOrdinaryHtmlDocumentResource,
@@ -1446,6 +1448,22 @@ test("Cloudflare RUM endpoint is narrowly classified as non-asset telemetry", ()
   assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/rum?ray=abc"), true);
   assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/image/fit=cover/logo.png"), false);
   assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/rum-data"), false);
+});
+
+test("failed asset responses preserve URL type and use an origin-only referrer", () => {
+  assert.deepEqual(
+    identifyAssetResponse("https://example.com/assets/background.png", "text/html", 404),
+    {
+      category: "image",
+      filename: "background.png",
+      extension: "png",
+      mimeType: "text/html"
+    }
+  );
+  assert.deepEqual(createAssetRequestHeaders("https://example.com/css/site.css"), {
+    referer: "https://example.com/"
+  });
+  assert.deepEqual(createAssetRequestHeaders("invalid-url"), {});
 });
 
 test("a redirected depth-zero page is archived as the root homepage", async () => {

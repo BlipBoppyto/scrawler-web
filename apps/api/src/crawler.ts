@@ -58,6 +58,27 @@ export interface ResourceDiscovery {
   originalReferences: string[];
 }
 
+export function identifyAssetResponse(url: string, contentType: string | null, status: number) {
+  const responseAsset = identifyAsset(url, contentType ?? "");
+  if (status < 400 || responseAsset.category !== "unknown") return responseAsset;
+  const urlAsset = identifyAsset(url);
+  return {
+    ...responseAsset,
+    category: urlAsset.category,
+    filename: urlAsset.filename ?? responseAsset.filename,
+    extension: urlAsset.extension ?? responseAsset.extension
+  };
+}
+
+export function createAssetRequestHeaders(referrerUrl: string | null | undefined): Record<string, string> {
+  if (!referrerUrl) return {};
+  try {
+    return { referer: `${new URL(referrerUrl).origin}/` };
+  } catch {
+    return {};
+  }
+}
+
 export function isFrameworkTransportResource(input: {
   url: string;
   resourceType?: string | null;
@@ -1049,8 +1070,9 @@ export class Crawler {
     };
   }
 
-  private async fetchPublicResource(input: URL, signal: AbortSignal): Promise<Response> {
+  private async fetchPublicResource(input: URL, signal: AbortSignal, headers?: HeadersInit): Promise<Response> {
     return fetchPublicHttpWithRedirects(input, {
+      headers,
       signal: AbortSignal.any([signal, AbortSignal.timeout(config.crawlerResourceTimeoutMs)])
     });
   }
@@ -1181,10 +1203,14 @@ export class Crawler {
           errorMessage: null
         });
         try {
-          const response = await this.fetchPublicResource(url, controller.signal);
+          const response = await this.fetchPublicResource(
+            url,
+            controller.signal,
+            createAssetRequestHeaders(discovery.browserMetadata?.referrerUrl ?? sourcePage)
+          );
           const finalUrl = normalizeAssetUrl(response.url || normalizedUrl) ?? normalizedUrl;
           const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() || null;
-          const metadata = identifyAsset(finalUrl, contentType ?? "");
+          const metadata = identifyAssetResponse(finalUrl, contentType, response.status);
           asset = database.updateCrawlAsset(asset.id, {
             finalUrl,
             filename: metadata.filename,
