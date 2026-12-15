@@ -208,15 +208,23 @@ function rewriteReference(
 function rewriteKnownAssetPaths(
   source: string,
   baseUrl: string,
-  assetPaths: Map<string, string>
+  assetPaths: Map<string, string>,
+  includeRelativeReferences = false,
+  excludedRanges: Array<{ start: number; end: number }> = []
 ): string {
-  const origin = new URL(baseUrl).origin;
+  const base = new URL(baseUrl);
   const replacements = new Map<string, string>();
   for (const [assetUrl] of assetPaths) {
     const parsed = new URL(assetUrl);
-    const references = parsed.origin === origin
+    const references = parsed.origin === base.origin
       ? [`${parsed.pathname}${parsed.search}`, parsed.toString()]
       : [parsed.toString()];
+    if (includeRelativeReferences && parsed.origin === base.origin) {
+      const relativePath = path.posix.relative(path.posix.dirname(base.pathname), parsed.pathname);
+      if (relativePath) {
+        references.push(`${relativePath}${parsed.search}`, `./${relativePath}${parsed.search}`);
+      }
+    }
     for (const reference of references) {
       const target = assetPaths.get(assetUrl)!;
       const replacement = target.startsWith("/") ? target : `/${encodeArchivePath(target)}`;
@@ -230,7 +238,11 @@ function rewriteKnownAssetPaths(
     .sort((left, right) => right.length - left.length)
     .map((reference) => reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp(`(^|[^A-Za-z0-9_./-])(${escaped.join("|")})`, "g");
-  return source.replace(pattern, (_match, prefix: string, reference: string) => `${prefix}${replacements.get(reference)!}`);
+  return source.replace(pattern, (match, prefix: string, reference: string, offset: number) => {
+    const referenceStart = offset + prefix.length;
+    if (excludedRanges.some((range) => referenceStart >= range.start && referenceStart < range.end)) return match;
+    return `${prefix}${replacements.get(reference)!}`;
+  });
 }
 
 function rewriteSrcset(
@@ -325,7 +337,11 @@ async function rewriteJavaScriptModules(
   for (const edit of edits) {
     rewritten = `${rewritten.slice(0, edit.start)}${edit.replacement}${rewritten.slice(edit.end)}`;
   }
-  return rewriteKnownAssetPaths(rewritten, baseUrl, assetPaths);
+  const [rewrittenImports] = parseModule(rewritten);
+  const importRanges = rewrittenImports
+    .filter((entry) => Boolean(entry.n))
+    .map((entry) => ({ start: entry.s, end: entry.e }));
+  return rewriteKnownAssetPaths(rewritten, baseUrl, assetPaths, true, importRanges);
 }
 
 function rewriteHtml(
@@ -364,7 +380,7 @@ function rewriteHtml(
         }
       } else if (node.tagName === "script") {
         for (const child of node.childNodes) {
-          if ("value" in child) child.value = rewriteKnownAssetPaths(child.value, pageUrl, assetPaths);
+          if ("value" in child) child.value = rewriteKnownAssetPaths(child.value, pageUrl, assetPaths, true);
         }
       }
     }

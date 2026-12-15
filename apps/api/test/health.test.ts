@@ -1151,7 +1151,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   fs.writeFileSync(crawlSourcePath(artifactsPath, run.id, pageKey), settledHtml.replace("Settled DOM", "Original HTML source"));
   fs.writeFileSync(screenshotPath, Buffer.from([1, 2, 3]));
   fs.writeFileSync(assetPath, 'body { background-image: url(../images/hero.png); image-set: image-set("/images/hero.png" 1x); mask-image: url("/assets/hero.png"); color: red }');
-  fs.writeFileSync(scriptPath, 'import "/scripts/chunks/loader.js"; const textureUrl = "/images/hero.png"; window.introAnimationStarted = true;');
+  fs.writeFileSync(scriptPath, 'import "/scripts/chunks/loader.js"; const textureUrl = "/images/hero.png"; const bird = new Image(); bird.src = "../images/hero.png"; window.introAnimationStarted = true;');
   fs.writeFileSync(modulePath, "window.loaderModuleLoaded = true;");
   fs.writeFileSync(inventoryAssetPath, "asset inventory bytes");
   fs.writeFileSync(mediaPath, "audio fixture");
@@ -1260,7 +1260,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   assert.match(strFromU8(contents["about/index.html"]!), /<title>About<\/title>/);
   assert.doesNotMatch(rootPage, /Scrawler website archive/);
   assert.equal(strFromU8(contents["assets/example.com/styles/site.css"]!), 'body { background-image: url("../images/hero.png"); image-set: image-set("/assets/example.com/images/hero.png" 1x); mask-image: url("../images/hero.png"); color: red }');
-  assert.equal(strFromU8(contents["assets/example.com/scripts/intro.js"]!), 'import "./chunks/loader.js"; const textureUrl = "/assets/example.com/images/hero.png"; window.introAnimationStarted = true;');
+  assert.equal(strFromU8(contents["assets/example.com/scripts/intro.js"]!), 'import "./chunks/loader.js"; const textureUrl = "/assets/example.com/images/hero.png"; const bird = new Image(); bird.src = "/assets/example.com/images/hero.png"; window.introAnimationStarted = true;');
   assert.equal(strFromU8(contents["assets/example.com/scripts/chunks/loader.js"]!), "window.loaderModuleLoaded = true;");
   assert.deepEqual(Array.from(contents["screenshots/page-001.png"]!), [1, 2, 3]);
   assert.equal(strFromU8(contents["README.txt"]!).includes("authorized to archive"), true);
