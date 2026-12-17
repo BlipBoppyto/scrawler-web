@@ -103,6 +103,16 @@ export function isOrdinaryHtmlDocumentResource(input: {
   return input.resourceType === "document" || input.resourceType === "frame";
 }
 
+export function isSamePageDocumentReference(input: {
+  url: string;
+  pageUrl: string;
+  discoveryMethods: string[];
+}): boolean {
+  if (input.discoveryMethods.includes("rendered-download-link")) return false;
+  const url = normalizeAssetUrl(input.url);
+  return url !== null && url === normalizeAssetUrl(input.pageUrl);
+}
+
 export interface CssomRuleSource {
   cssText: string;
   stylesheetUrl: string | null;
@@ -121,10 +131,82 @@ export function isCloudflareRumTelemetryUrl(input: string): boolean {
   }
 }
 
+function splitCssTopLevel(value: string, separator: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === quote) quote = "";
+      continue;
+    }
+    if (character === "'" || character === "\"") quote = character;
+    else if (character === "(") depth += 1;
+    else if (character === ")") depth = Math.max(0, depth - 1);
+    else if (character === separator && depth === 0) {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+function firstCssString(value: string): string | null {
+  const input = value.trimStart();
+  const quote = input[0];
+  if (quote !== "'" && quote !== "\"") return null;
+  let escaped = false;
+  for (let index = 1; index < input.length; index += 1) {
+    const character = input[index]!;
+    if (escaped) escaped = false;
+    else if (character === "\\") escaped = true;
+    else if (character === quote) return input.slice(1, index);
+  }
+  return null;
+}
+
+function extractImageSetStringReferences(css: string): string[] {
+  const references: string[] = [];
+  const pattern = /(?:-webkit-)?image-set\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(css)) !== null) {
+    const open = match.index! + match[0].lastIndexOf("(");
+    let depth = 1;
+    let quote = "";
+    let escaped = false;
+    let close = open + 1;
+    for (; close < css.length && depth > 0; close += 1) {
+      const character = css[close]!;
+      if (quote) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === quote) quote = "";
+      } else if (character === "'" || character === "\"") quote = character;
+      else if (character === "(") depth += 1;
+      else if (character === ")") depth -= 1;
+    }
+    if (depth !== 0) continue;
+    const contents = css.slice(open + 1, close - 1);
+    for (const candidate of splitCssTopLevel(contents, ",")) {
+      const reference = firstCssString(candidate);
+      if (reference) references.push(reference);
+    }
+    pattern.lastIndex = close;
+  }
+  return references;
+}
+
 export function extractCssResourceReferences(body: string, baseUrl: string): CssResourceReference[] {
   const references = new Map<string, Set<string>>();
   const add = (input: string) => {
     const originalReference = input.trim();
+    if (!originalReference || originalReference.startsWith("#")) return;
     const url = normalizeAssetUrl(originalReference, baseUrl);
     if (!url) return;
     const current = references.get(url) ?? new Set<string>();
@@ -135,9 +217,7 @@ export function extractCssResourceReferences(body: string, baseUrl: string): Css
   for (const match of body.matchAll(/url\(\s*(?:(["'])(.*?)\1|([^)]*?))\s*\)/gi)) {
     add(match[2] ?? match[3] ?? "");
   }
-  for (const match of body.matchAll(/(?:-webkit-)?image-set\(\s*([^)]*?)\s*\)/gi)) {
-    for (const source of (match[1] ?? "").matchAll(/(["'])(.*?)\1/g)) add(source[2] ?? "");
-  }
+  for (const reference of extractImageSetStringReferences(body)) add(reference);
   for (const match of body.matchAll(/@import\s+(?:url\(\s*)?(["'])(.*?)\1/gi)) add(match[2] ?? "");
   return [...references].flatMap(([url, originalReferences]) =>
     [...originalReferences].map((originalReference) => ({ url, originalReference }))
@@ -778,6 +858,10 @@ export class Crawler {
             }) && !isOrdinaryHtmlDocumentResource({
               resourceType: metadata?.resourceType,
               mimeType: metadata?.browserMimeType,
+              discoveryMethods: discovery.discoveryMethods
+            }) && !isSamePageDocumentReference({
+              url: discovery.url,
+              pageUrl,
               discoveryMethods: discovery.discoveryMethods
             });
           });

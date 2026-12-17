@@ -345,6 +345,15 @@ async function rewriteJavaScriptModules(
   return rewriteKnownAssetPaths(rewritten, baseUrl, assetPaths, true, importRanges);
 }
 
+function containsZeroProgressLoader(html: string): boolean {
+  const document = parse(html);
+  const textContent = (node: DefaultTreeAdapterMap["node"]): string => {
+    if ("value" in node) return node.value;
+    return "childNodes" in node ? node.childNodes.map(textContent).join("") : "";
+  };
+  return /\bloading\s*0(?:\s*%|\b)/i.test(textContent(document).replace(/\s+/g, " "));
+}
+
 function rewriteHtml(
   html: string,
   pageUrl: string,
@@ -572,7 +581,12 @@ export async function createCrawlArchive(
     const rawSource = crawlSourcePath(artifactsPath, run.id, pageKeys[index]);
     const settledHtml = safeArtifactPath(artifactsPath, page.domSnapshotPath);
     const originalHtml = safeArtifactPath(artifactsPath, rawSource);
-    const sourceHtml = originalHtml && fs.existsSync(originalHtml) ? originalHtml : settledHtml;
+    const hasOriginalHtml = originalHtml && fs.existsSync(originalHtml);
+    const hasSettledHtml = settledHtml && fs.existsSync(settledHtml);
+    const useSettledHtml = hasOriginalHtml && hasSettledHtml &&
+      containsZeroProgressLoader(fs.readFileSync(originalHtml, "utf8")) &&
+      !containsZeroProgressLoader(fs.readFileSync(settledHtml, "utf8"));
+    const sourceHtml = useSettledHtml ? settledHtml : hasOriginalHtml ? originalHtml : settledHtml;
     let htmlPath: string | null = null;
     if (sourceHtml && fs.existsSync(sourceHtml) && fs.lstatSync(sourceHtml).isFile()) {
       const rewrittenHtml = rewriteHtml(
@@ -719,7 +733,7 @@ export async function createCrawlArchive(
   files.set("README.txt", { data: strToU8(
     "Scrawler website archive\n\n" +
     "Serve this folder over HTTP (for example: python -m http.server 8000) and open http://localhost:8000. Opening over file:// can block JavaScript modules and other browser features. The crawl's starting page is at root index.html, including when it redirected; other pages keep their original URL paths.\n" +
-    "Pages use the original server HTML when available to preserve the DOM structure expected by page scripts; the settled browser DOM is used only when original HTML was not captured. HTML is formatted without reformatting inline scripts, and known local references plus captured same-origin Next.js chunks are rewritten to use archived files. Runtime scripts may still need original APIs, authentication, or uncaptured resources.\n" +
+    "Pages prefer the original server HTML to preserve the DOM structure expected by page scripts, except when it contains a zero-progress loading state that the captured settled DOM has cleared. HTML is formatted without reformatting inline scripts, and known local references plus captured same-origin Next.js chunks are rewritten to use archived files. Runtime scripts may still need original APIs, authentication, or uncaptured resources.\n" +
     "See manifest.json for source URLs, capture status, and limitations.\n" +
     "Use this archive only for websites you own or are authorized to archive.\n"
   ) });

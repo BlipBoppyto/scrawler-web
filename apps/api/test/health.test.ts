@@ -20,6 +20,7 @@ import {
   isCloudflareRumTelemetryUrl,
   isFrameworkTransportResource,
   isOrdinaryHtmlDocumentResource,
+  isSamePageDocumentReference,
   isSafeInteractionCandidate,
   mergeResourceDiscoveries
 } from "../src/crawler.js";
@@ -1119,6 +1120,53 @@ test("studio rejects traversal and missing reconstruction", async () => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
+test("crawl archive uses settled markup when the server HTML is stuck at zero loading progress", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-loading-archive-"));
+  const artifactsPath = path.join(directory, "artifacts");
+  fs.mkdirSync(artifactsPath, { recursive: true });
+  const database = new Database(path.join(directory, "test.db"));
+  const project = database.createProject({ name: "Loading archive", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const pageKey = crawlPageKey("https://example.com/");
+  const settledPath = path.join(artifactsPath, `${run.id}-${pageKey}.html`);
+  fs.writeFileSync(crawlSourcePath(artifactsPath, run.id, pageKey), "<!doctype html><main>Loading <span>0</span></main>");
+  fs.writeFileSync(settledPath, "<!doctype html><main>Ready</main>");
+  database.addCrawledPage({
+    runId: run.id,
+    url: "https://example.com/",
+    title: "Loading fixture",
+    statusCode: 200,
+    crawlError: null,
+    inaccessibleStylesheets: [],
+    discoveryLimitsReached: [],
+    interactionDiscoveryRan: false,
+    interactionCount: 0,
+    depth: 0,
+    htmlBytes: 40,
+    screenshotPath: null,
+    domSnapshotPath: settledPath,
+    stylesheetUrls: [],
+    scriptUrls: [],
+    assetUrls: [],
+    extractedCss: [],
+    downloadedAssets: 0,
+    crawledAt: "2026-12-17T00:00:00.000Z"
+  });
+  database.updateCrawlRun(run.id, { status: "completed", completedAt: new Date().toISOString(), pagesCrawled: 1 });
+
+  try {
+    const archive = await createCrawlArchive(run, database.listCrawledPages(run.id), artifactsPath);
+    const chunks: Buffer[] = [];
+    for await (const chunk of archive) chunks.push(Buffer.from(chunk));
+    const html = strFromU8(unzipSync(Buffer.concat(chunks))["index.html"]!);
+    assert.match(html, /Ready/);
+    assert.doesNotMatch(html, /Loading\s*0/);
+  } finally {
+    database.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("completed crawl archives include page snapshots, screenshots, assets, and a manifest", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-archive-"));
   const artifactsPath = path.join(directory, "artifacts");
@@ -1335,6 +1383,18 @@ test("resource discovery follows CSS, JavaScript, JSON, SVG, and streaming refer
     "https://example.com/img/hero.webp",
     "https://example.com/img/hero@2x.avif"
   ]);
+  const imageSetCss = extractCssResourceReferences(
+    '.tv-glass{background-image:image-set("/brand/tv-glass-960.avif" 1x type("image/avif"),"/brand/tv-glass-960.webp" 1x type("image/webp"))}',
+    "https://www.arcmarumo.com/_next/static/immutable/chunks/24l721ux8dkx7.css"
+  );
+  assert.deepEqual(imageSetCss.map((reference) => reference.url), [
+    "https://www.arcmarumo.com/brand/tv-glass-960.avif",
+    "https://www.arcmarumo.com/brand/tv-glass-960.webp"
+  ]);
+  assert.deepEqual(extractCssResourceReferences(
+    '.shape{clip-path:url(#crt-bend-1)}',
+    "https://www.arcmarumo.com/work/remyshoots"
+  ), []);
   const modules = extractResourceReferences(
     'import "./intro.js"; export { default } from "./components/loader.js"; import("./lazy.js"); import "three"; import "three/addons/renderers/CSS3DRenderer.js"; const texture = "/textures/scene.glb"; //# sourceMappingURL=./app.js.map',
     "text/javascript",
@@ -1456,6 +1516,21 @@ test("resource filtering distinguishes framework transport, HTML documents, and 
     resourceType: "document",
     mimeType: "text/html",
     discoveryMethods: ["rendered-download-link"]
+  }), false);
+  assert.equal(isSamePageDocumentReference({
+    url: "https://www.arcmarumo.com/profile",
+    pageUrl: "https://www.arcmarumo.com/profile",
+    discoveryMethods: ["inline-css", "performance-timing"]
+  }), true);
+  assert.equal(isSamePageDocumentReference({
+    url: "https://www.arcmarumo.com/profile",
+    pageUrl: "https://www.arcmarumo.com/profile",
+    discoveryMethods: ["rendered-download-link"]
+  }), false);
+  assert.equal(isSamePageDocumentReference({
+    url: "https://www.arcmarumo.com/work/remyshoots",
+    pageUrl: "https://www.arcmarumo.com/profile",
+    discoveryMethods: ["performance-timing"]
   }), false);
 });
 

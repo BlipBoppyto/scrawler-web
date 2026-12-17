@@ -10,7 +10,7 @@
 - The API exposes source-page and discovery-method arrays, but the UI does not yet display complete asset details. Archive member paths are computed during ZIP generation and are not persisted to the inventory row.
 - Asset requests run sequentially within a page. Defaults are 500 discovered assets per page, 100 MiB per file, 1 GiB per crawl, a 5-minute per-resource timeout, and two exponential-backoff retries. Large or slow resources may be skipped or fail within those budgets.
 - Crawls wait for common loading indicators and a bounded settle period. The captured settled DOM may show the page after entrance/loading animations, not replay them.
-- ZIP exports prefer the original server HTML when available because client scripts may move or replace DOM nodes during rendering; settled DOM is only a fallback. This preserves the initial structure for scripts that expect to find nodes in their original containers.
+- ZIP exports prefer the original server HTML when available because client scripts may move or replace DOM nodes during rendering. If the original HTML is stuck at a zero-progress loading state and the settled DOM has cleared it, the export uses the settled DOM instead.
 - ZIPs are not guaranteed offline-ready mirrors. Authenticated content, server-rendered route data, browser storage, DRM-protected media, canvas/WebGL source assets, temporary runtime resources, inaccessible stylesheets, and unsupported/blocked resources may be absent.
 - ZIP pages retain URL-shaped paths and the root `index.html` is the crawl's starting page, including after redirect. Serve the extracted folder over HTTP rather than `file://`.
 
