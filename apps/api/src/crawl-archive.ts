@@ -6,6 +6,7 @@ import { PassThrough, Readable } from "node:stream";
 import { strToU8, Zip, ZipPassThrough } from "fflate";
 import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
+import { format } from "prettier";
 import type { CrawlAsset, CrawlAssetReport, CrawledPage, CrawlRun } from "@extractor/shared";
 import { findUniqueAssetFallbacks } from "./asset-intelligence.js";
 
@@ -563,29 +564,33 @@ export async function createCrawlArchive(
     }
   });
 
-  const archivedPages = pages.map((page, index) => {
+  const archivedPages = [];
+  for (const [index, page] of pages.entries()) {
     const pageNumber = index + 1;
     const pagePath = pagePaths.get(normalizedUrl(page.url, page.url) ?? "") ?? `page-${pageNumber}.html`;
     const screenshotPath = `screenshots/page-${String(pageNumber).padStart(3, "0")}.png`;
     const rawSource = crawlSourcePath(artifactsPath, run.id, pageKeys[index]);
     const settledHtml = safeArtifactPath(artifactsPath, page.domSnapshotPath);
     const originalHtml = safeArtifactPath(artifactsPath, rawSource);
-    const sourceHtml = settledHtml && fs.existsSync(settledHtml) ? settledHtml : originalHtml;
+    const sourceHtml = originalHtml && fs.existsSync(originalHtml) ? originalHtml : settledHtml;
     let htmlPath: string | null = null;
     if (sourceHtml && fs.existsSync(sourceHtml) && fs.lstatSync(sourceHtml).isFile()) {
-      files.set(pagePath, { data: strToU8(rewriteHtml(
+      const rewrittenHtml = rewriteHtml(
         fs.readFileSync(sourceHtml, "utf8"),
         page.url,
         pagePath,
         pagePaths,
         assetPaths
-      )) });
+      );
+      files.set(pagePath, {
+        data: strToU8(await format(rewrittenHtml, { parser: "html", embeddedLanguageFormatting: "off" }))
+      });
       htmlPath = pagePath;
     }
     const screenshotSource = safeArtifactPath(artifactsPath, page.screenshotPath);
     const hasScreenshot = addFile(files, screenshotPath, screenshotSource);
 
-    return {
+    archivedPages.push({
       url: page.url,
       title: page.title,
       statusCode: page.statusCode,
@@ -615,8 +620,8 @@ export async function createCrawlArchive(
           fallback: asset ? fallbackMetadataByAssetId.get(asset.id) ?? null : null
         };
       })
-    };
-  });
+    });
+  }
 
   const stylesheetUrls = new Set(
     pages.flatMap((page) => page.stylesheetUrls.map((url) => normalizedUrl(url, page.url)).filter((url): url is string => Boolean(url)))
@@ -643,6 +648,26 @@ export async function createCrawlArchive(
         files.set(archivePath, { data: strToU8(rewriteDashManifest(contents, url, archivePath, assetPaths)) });
       }
     }
+  }
+
+  const pageOrigins = new Set(pages.map((page) => new URL(page.url).origin));
+  const nextChunkAliases = new Map<string, string>();
+  const ambiguousNextChunkAliases = new Set<string>();
+  for (const [url, archivePath] of assetPaths) {
+    const parsed = new URL(url);
+    if (!pageOrigins.has(parsed.origin) || !/^\/_next\/static\/chunks\/.+\.(?:m?js|cjs)$/i.test(parsed.pathname)) continue;
+    const alias = parsed.pathname.slice(1);
+    const existing = nextChunkAliases.get(alias);
+    if (existing && existing !== archivePath) {
+      nextChunkAliases.delete(alias);
+      ambiguousNextChunkAliases.add(alias);
+    } else if (!ambiguousNextChunkAliases.has(alias)) {
+      nextChunkAliases.set(alias, archivePath);
+    }
+  }
+  for (const [alias, archivePath] of nextChunkAliases) {
+    const entry = files.get(archivePath);
+    if (entry && !files.has(alias)) files.set(alias, entry);
   }
 
   const assetRoot = path.resolve(artifactsPath, `${run.id}-assets`);
@@ -694,7 +719,7 @@ export async function createCrawlArchive(
   files.set("README.txt", { data: strToU8(
     "Scrawler website archive\n\n" +
     "Serve this folder over HTTP (for example: python -m http.server 8000) and open http://localhost:8000. Opening over file:// can block JavaScript modules and other browser features. The crawl's starting page is at root index.html, including when it redirected; other pages keep their original URL paths.\n" +
-    "Pages use the settled browser DOM when available, so loading/entrance animations are captured after they complete rather than replayed. Pages and downloaded assets are stored in URL-shaped folders, and known local references are rewritten to use the archived files.\n" +
+    "Pages use the original server HTML when available to preserve the DOM structure expected by page scripts; the settled browser DOM is used only when original HTML was not captured. HTML is formatted without reformatting inline scripts, and known local references plus captured same-origin Next.js chunks are rewritten to use archived files. Runtime scripts may still need original APIs, authentication, or uncaptured resources.\n" +
     "See manifest.json for source URLs, capture status, and limitations.\n" +
     "Use this archive only for websites you own or are authorized to archive.\n"
   ) });

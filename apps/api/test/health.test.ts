@@ -1131,6 +1131,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   const assetUrl = "https://example.com/styles/site.css";
   const scriptUrl = "https://example.com/scripts/intro.js";
   const moduleUrl = "https://example.com/scripts/chunks/loader.js";
+  const nextChunkUrl = "https://example.com/_next/static/chunks/869-runtime.js?dpl=fixture";
   const imageUrl = "https://example.com/images/hero.png";
   const missingImageUrl = "https://example.com/assets/hero.png";
   const mediaUrl = "https://media.example.net/audio/theme.mp3";
@@ -1140,6 +1141,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   const assetPath = crawlAssetPath(artifactsPath, run.id, pageKey, assetUrl);
   const scriptPath = crawlAssetPath(artifactsPath, run.id, pageKey, scriptUrl);
   const modulePath = crawlAssetPath(artifactsPath, run.id, pageKey, moduleUrl);
+  const nextChunkPath = crawlAssetPath(artifactsPath, run.id, pageKey, nextChunkUrl);
   const mediaPath = crawlAssetPath(artifactsPath, run.id, pageKey, mediaUrl);
   const playlistPath = crawlAssetPath(artifactsPath, run.id, pageKey, playlistUrl);
   const segmentPath = crawlAssetPath(artifactsPath, run.id, pageKey, segmentUrl);
@@ -1147,12 +1149,16 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   fs.mkdirSync(path.dirname(assetPath), { recursive: true });
   fs.mkdirSync(path.dirname(inventoryAssetPath), { recursive: true });
   const settledHtml = '<!doctype html><title>Settled DOM</title><link rel="stylesheet" href="https://example.com/styles/site.css"><script src="/scripts/intro.js"></script><script>window.heroPath="/images/hero.png"</script><a href="/about/">About</a><a href="/about">About alias</a><img src=/images/hero.png data-lazy-src="/images/hero.png"><audio src="https://media.example.net/audio/theme.mp3"></audio><video src="https://media.example.net/video/master.m3u8"></video>';
+  const originalHtml = settledHtml
+    .replace("Settled DOM", "Original HTML source")
+    .replace('<a href="/about/">About</a>', '<section class="stage"><div class="panel">Original panel</div></section><a href="/about/">About</a>');
   fs.writeFileSync(htmlPath, settledHtml);
-  fs.writeFileSync(crawlSourcePath(artifactsPath, run.id, pageKey), settledHtml.replace("Settled DOM", "Original HTML source"));
+  fs.writeFileSync(crawlSourcePath(artifactsPath, run.id, pageKey), originalHtml);
   fs.writeFileSync(screenshotPath, Buffer.from([1, 2, 3]));
   fs.writeFileSync(assetPath, 'body { background-image: url(../images/hero.png); image-set: image-set("/images/hero.png" 1x); mask-image: url("/assets/hero.png"); color: red }');
   fs.writeFileSync(scriptPath, 'import "/scripts/chunks/loader.js"; const textureUrl = "/images/hero.png"; const bird = new Image(); bird.src = "../images/hero.png"; window.introAnimationStarted = true;');
   fs.writeFileSync(modulePath, "window.loaderModuleLoaded = true;");
+  fs.writeFileSync(nextChunkPath, "window.nextChunkLoaded = true;");
   fs.writeFileSync(inventoryAssetPath, "asset inventory bytes");
   fs.writeFileSync(mediaPath, "audio fixture");
   fs.writeFileSync(playlistPath, "#EXTM3U\n#EXTINF:4,\nsegment-001.ts\n");
@@ -1173,7 +1179,7 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
     domSnapshotPath: htmlPath,
     stylesheetUrls: [assetUrl],
     scriptUrls: [],
-    assetUrls: [assetUrl, scriptUrl, moduleUrl, imageUrl, missingImageUrl, mediaUrl, playlistUrl, segmentUrl],
+    assetUrls: [assetUrl, scriptUrl, moduleUrl, nextChunkUrl, imageUrl, missingImageUrl, mediaUrl, playlistUrl, segmentUrl],
     extractedCss: [],
     downloadedAssets: 7,
     crawledAt: "2026-12-02T00:00:00.000Z"
@@ -1248,14 +1254,18 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   assert.match(response.headers["content-disposition"] ?? "", /attachment/);
   const contents = unzipSync(new Uint8Array(response.rawPayload));
   const rootPage = strFromU8(contents["index.html"]!);
-  assert.match(rootPage, /Settled DOM/);
-  assert.doesNotMatch(rootPage, /Original HTML source/);
+  assert.ok(rootPage.includes("\n"));
+  assert.match(rootPage, /Original HTML source/);
+  assert.doesNotMatch(rootPage, /Settled DOM/);
+  assert.match(rootPage, /class="panel">Original panel<\/div>/);
   assert.match(rootPage, /href="\.\/assets\/example\.com\/styles\/site\.css"/);
   assert.match(rootPage, /src="\.\/assets\/example\.com\/scripts\/intro\.js"/);
   assert.match(rootPage, /href="\.\/about\/index\.html"/);
   assert.match(rootPage, /src="\.\/assets\/example\.com\/images\/hero\.png"/);
   assert.match(rootPage, /data-lazy-src="\.\/assets\/example\.com\/images\/hero\.png"/);
-  assert.match(rootPage, /window\.heroPath="\/assets\/example\.com\/images\/hero\.png"/);
+  assert.match(rootPage, /window\.heroPath\s*=\s*"\/assets\/example\.com\/images\/hero\.png"/);
+  assert.ok(contents["_next/static/chunks/869-runtime.js"], Object.keys(contents).filter((file) => file.includes("869-runtime")).join(", "));
+  assert.match(strFromU8(contents["_next/static/chunks/869-runtime.js"]!), /window\.nextChunkLoaded = true/);
   assert.match(rootPage, /src="\.\/assets\/media\.example\.net\/audio\/theme\.mp3"/);
   assert.match(strFromU8(contents["about/index.html"]!), /<title>About<\/title>/);
   assert.doesNotMatch(rootPage, /Scrawler website archive/);
@@ -1326,7 +1336,7 @@ test("resource discovery follows CSS, JavaScript, JSON, SVG, and streaming refer
     "https://example.com/img/hero@2x.avif"
   ]);
   const modules = extractResourceReferences(
-    'import "./intro.js"; export { default } from "./components/loader.js"; import("./lazy.js"); const texture = "/textures/scene.glb"; //# sourceMappingURL=./app.js.map',
+    'import "./intro.js"; export { default } from "./components/loader.js"; import("./lazy.js"); import "three"; import "three/addons/renderers/CSS3DRenderer.js"; const texture = "/textures/scene.glb"; //# sourceMappingURL=./app.js.map',
     "text/javascript",
     "https://example.com/assets/app.js"
   ).sort();
@@ -1336,6 +1346,13 @@ test("resource discovery follows CSS, JavaScript, JSON, SVG, and streaming refer
     "https://example.com/assets/intro.js",
     "https://example.com/assets/lazy.js",
     "https://example.com/textures/scene.glb"
+  ]);
+  const inlineModules = extractHtmlResourceReferences(
+    '<script type="importmap">{"imports":{"three":"/three.module.js","three/addons/":"https://cdn.example.com/three/addons/"}}</script><script type="module">import "three"; import "three/addons/renderers/CSS3DRenderer.js";</script>',
+    "https://example.com/"
+  );
+  assert.deepEqual(inlineModules, [
+    "https://example.com/three.module.js"
   ]);
   const json = extractResourceReferences(
     '{"animation":"/animations/intro.lottie"}',

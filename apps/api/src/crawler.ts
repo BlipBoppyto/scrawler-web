@@ -295,6 +295,26 @@ export function extractHtmlResourceReferences(html: string, baseUrl: string): st
             ? "application/json" : "text/javascript";
         for (const child of node.childNodes) {
           if ("value" in child) {
+            if (node.tagName === "script" && attributes.get("type") === "importmap") {
+              try {
+                const importMap = JSON.parse(child.value) as {
+                  imports?: Record<string, unknown>;
+                  scopes?: Record<string, unknown>;
+                };
+                const collectMappedValues = (mapped: Record<string, unknown> | undefined) => {
+                  if (!mapped) return;
+                  for (const [specifier, value] of Object.entries(mapped)) {
+                    if (typeof value !== "string") continue;
+                    if (specifier.endsWith("/") && value.endsWith("/")) continue;
+                    add(value, documentBase, references);
+                  }
+                };
+                collectMappedValues(importMap.imports);
+                collectMappedValues(importMap.scopes);
+              } catch {
+                // Invalid import maps remain browser-invalid and are not guessed as assets.
+              }
+            }
             for (const reference of extractResourceReferences(child.value, resourceType, documentBase)) references.add(reference);
           }
         }
@@ -347,7 +367,11 @@ export function extractResourceReferences(body: string, contentType: string, bas
   if (JAVASCRIPT_TYPES.has(type) || /\.(?:m?js)(?:$|[?#])/i.test(baseUrl)) {
     try {
       const [imports] = parseModule(body);
-      for (const entry of imports) if (entry.n) add(entry.n, baseUrl);
+      for (const entry of imports) {
+        if (entry.n && /^(?:\.{1,2}\/|\/|https?:\/\/|\/\/)/i.test(entry.n)) {
+          add(entry.n, baseUrl);
+        }
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "MODULE_PARSE_FAILED";
       let resourcePath = baseUrl;

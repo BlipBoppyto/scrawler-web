@@ -35,7 +35,7 @@ Errors use a JSON envelope:
 - `POST /api/crawl-runs/:id/cancel` — request cancellation.
 - `GET /api/crawl-runs/:id/assets` — paginated asset records; returns pagination metadata and a whole-run report. Query parameters: `category`, `status`, `mime`, `sourcePage`, `sortBy`, `sortDir`, `limit`, and `offset`. Supported sort fields are `discoveredAt`, `filename`, `category`, `status`, `sizeBytes`, and `mimeType`; `sortDir` is `asc` or `desc`.
 - `GET /api/crawl-runs/:id/assets/:assetId/content` — safe asset content delivery for supported previews.
-- `GET /api/crawl-runs/:id/archive.zip` — stream a ZIP for a terminal crawl.
+- `GET /api/crawl-runs/:id/archive.zip` — stream a ZIP for a terminal crawl. Exported pages prefer captured original server HTML to preserve DOM structure expected by page scripts; settled DOM is a fallback when the original response is unavailable.
 - `GET /api/crawl-runs/:id/structure?limit=...&offset=...&query=...` — search and page through the real captured page, downloaded-asset, and screenshot inventory.
 - `GET /api/crawl-runs/:id/preview-pages/:pageId` — serve a captured page with known local references rewritten to stored resources. The response is sandboxed by CSP; scripts and uncaptured network resources are disabled.
 - `GET /api/crawl-runs/:id/preview-assets/:assetId` and `/preview-screenshots/:pageId` — serve captured preview resources only. Unsupported active content (including JavaScript and HTML assets) is rejected.

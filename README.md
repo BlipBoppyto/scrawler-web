@@ -8,7 +8,7 @@ Implemented workflows include durable local project CRUD and guarded deletion; b
 
 The UI uses a graphite monochrome shell with project tabs, responsive navigation and Studio panels, accessible dialogs/drawers, toast notifications, loading/error/empty states, and reduced-motion handling. Captured-page previews disable scripts and restrict network loads to captured resources; they are not interactive reproductions. Formatting never modifies crawl originals and preserves non-formatted files in the exported copy. Automated component/API tests are present. Full browser E2E workflows and a controlled real-browser crawler fixture have **not** been implemented or verified. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
-Extraction is budgeted and cannot guarantee a complete offline mirror of arbitrary websites. Read [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) before use.
+Extraction is budgeted and cannot guarantee a complete offline mirror of arbitrary websites. Crawl archives prefer the original server HTML when available to preserve the DOM structure expected by interactive scripts, format HTML without reformatting inline scripts, and rewrite known references to captured assets. Runtime behavior may still depend on the source site's APIs, authentication, or uncaptured resources. Read [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) before use.
 
 ## Requirements and setup
 
